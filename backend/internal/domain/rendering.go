@@ -47,6 +47,7 @@ type RenderIssuer struct {
 	Address   string `json:"address"`
 	Phone     string `json:"phone"`
 	Email     string `json:"email"`
+	Website   string `json:"website"`
 	Logo      string `json:"logo"` // file name in the template root, "" if none
 }
 
@@ -71,6 +72,23 @@ type RenderItem struct {
 	Amount         string `json:"amount"`
 	DiscountAmount string `json:"discount_amount"` // "20,000.00" or ""
 	Net            string `json:"net"`             // amount − discount, before tax
+	Recurrence     string `json:"recurrence"`      // "" | "monthly" | "quarterly" | "yearly"
+	Period         string `json:"period"`          // "" | "/ month" | "/ quarter" | "/ year"
+}
+
+// RenderRecurring sums recurring services per billing period (incl. tax).
+type RenderRecurring struct {
+	Recurrence string `json:"recurrence"`
+	Period     string `json:"period"` // "/ year"
+	Net        string `json:"net"`
+	Tax        string `json:"tax"`
+	Total      string `json:"total"`
+}
+
+type RenderSection struct {
+	Title    string `json:"title"`
+	Body     string `json:"body"`
+	Position string `json:"position"` // before_items | after_items | end
 }
 
 type RenderTax struct {
@@ -85,6 +103,9 @@ type RenderTotals struct {
 	Taxes    []RenderTax `json:"taxes"`
 	Tax      string      `json:"tax"`
 	Total    string      `json:"total"`
+	// Estimates: recurring services (never in total) and total + their first 12 months ("" if none).
+	Recurring      []RenderRecurring `json:"recurring"`
+	FirstYearTotal string            `json:"first_year_total"`
 }
 
 type RenderMilestone struct {
@@ -113,6 +134,11 @@ type RenderData struct {
 	Totals      RenderTotals      `json:"totals"`
 	Milestones  []RenderMilestone `json:"milestones"`
 	Bank        *RenderBank       `json:"bank"`
+	// Recurring services on estimates (monthly/quarterly/yearly), shown apart from items.
+	Recurring []RenderItem `json:"recurring"`
+	// Fields: business template fields overlaid with this document's fields.
+	Fields   map[string]string `json:"fields"`
+	Sections []RenderSection   `json:"sections"`
 }
 
 // buildJob assembles template source, data, logo and font dirs for a document.
@@ -159,6 +185,7 @@ func (s *Service) buildJob(ctx context.Context, tx *gorm.DB, rec *docRecord) (*r
 	if rec.H.Status != "draft" {
 		totals.Subtotal, totals.Discount = rec.H.Subtotal.Decimal, rec.H.DiscountTotal.Decimal
 		totals.Tax, totals.Total = rec.H.TaxTotal.Decimal, rec.H.Total.Decimal
+		totals.FirstYear = firstYear(totals)
 	}
 
 	title := "Estimate"
@@ -181,12 +208,22 @@ func (s *Service) buildJob(ctx context.Context, tx *gorm.DB, rec *docRecord) (*r
 			DueDate: formatDate(rec.DueDate), Currency: rec.H.Currency, Terms: deref(rec.H.Terms), Notes: deref(rec.H.Notes),
 		},
 		Issuer: RenderIssuer{Name: issuer.Name, LegalName: deref(issuer.LegalName), RegNo: deref(issuer.RegNo),
-			TaxRegNo: deref(issuer.TaxRegNo), Address: deref(issuer.Address), Phone: deref(issuer.Phone), Email: deref(issuer.Email)},
+			TaxRegNo: deref(issuer.TaxRegNo), Address: deref(issuer.Address), Phone: deref(issuer.Phone), Email: deref(issuer.Email),
+			Website: deref(issuer.Website)},
 		Customer: RenderCustomer{Name: cust.Name, Company: deref(cust.Company), Address: deref(cust.Address),
 			Phone: deref(cust.Phone), Email: deref(cust.Email), TaxRegNo: deref(cust.TaxRegNo)},
-		Items: []RenderItem{}, Addons: []RenderItem{}, Milestones: []RenderMilestone{},
+		Items: []RenderItem{}, Addons: []RenderItem{}, Recurring: []RenderItem{}, Milestones: []RenderMilestone{},
 		Totals: RenderTotals{Subtotal: formatMoney(totals.Subtotal), Tax: formatMoney(totals.Tax),
-			Total: formatMoney(totals.Total), Taxes: []RenderTax{}},
+			Total: formatMoney(totals.Total), Taxes: []RenderTax{}, Recurring: []RenderRecurring{}},
+		Fields:   mergeFields(issuer.TemplateFields, rec.H.Fields.V),
+		Sections: renderSections(rec.H.Sections.V),
+	}
+	for _, g := range totals.Recurring {
+		data.Totals.Recurring = append(data.Totals.Recurring, RenderRecurring{Recurrence: g.Recurrence,
+			Period: periodLabel(g.Recurrence), Net: formatMoney(g.Net), Tax: formatMoney(g.Tax), Total: formatMoney(g.Total)})
+	}
+	if len(totals.Recurring) > 0 {
+		data.Totals.FirstYearTotal = formatMoney(totals.FirstYear)
 	}
 	if rec.EstimateID != nil {
 		data.Doc.EstimateNumber = deref(lookupNumber(tx, "estimates", *rec.EstimateID))
@@ -212,10 +249,17 @@ func (s *Service) buildJob(ctx context.Context, tx *gorm.DB, rec *docRecord) (*r
 		if lines[i].HasTax {
 			ri.Tax = fmt.Sprintf("%s %s%%", lines[i].TaxName, lines[i].TaxRate.String())
 		}
-		if it.IsAddon {
+		if periodsPerYear(it.Recurrence) > 0 {
+			ri.Recurrence, ri.Period = it.Recurrence, periodLabel(it.Recurrence)
+		}
+		switch {
+		case it.IsAddon:
 			ri.No = len(data.Addons) + 1
 			data.Addons = append(data.Addons, ri)
-		} else {
+		case lines[i].Recurring:
+			ri.No = len(data.Recurring) + 1
+			data.Recurring = append(data.Recurring, ri)
+		default:
 			ri.No = len(data.Items) + 1
 			data.Items = append(data.Items, ri)
 		}
@@ -261,9 +305,12 @@ func (s *Service) buildJob(ctx context.Context, tx *gorm.DB, rec *docRecord) (*r
 // ---------- signed links ----------
 
 type linkClaims struct {
-	K string    `json:"k"` // e = estimate, i = invoice, t = template version
+	K string    `json:"k"` // e = estimate, i = invoice, t = template version, x = template version on a document
 	I uuid.UUID `json:"i"`
 	T uuid.UUID `json:"t"`
+	// For K == "x": the document rendered with template version I.
+	DK string    `json:"dk,omitempty"` // "estimate" | "invoice"
+	D  uuid.UUID `json:"d,omitempty"`
 }
 
 const linkTTL = 7 * 24 * time.Hour
@@ -371,6 +418,28 @@ func (s *Service) resolvePreview(ctx context.Context, token string, wantPDF bool
 			}
 			info.Kind, info.Title, info.Status = "template", t.Name, "sample"
 			info.Number = fmt.Sprintf("v%d", tv.Version)
+		case "x":
+			var tv models.TemplateVersion
+			if err := tx.First(&tv, "id = ?", c.I).Error; err != nil {
+				return err
+			}
+			rec, err := loadDoc(tx, c.DK, c.D, false)
+			if err != nil {
+				return err
+			}
+			if tv.DocType != c.DK {
+				return ErrNotFound
+			}
+			job, err = s.buildJob(ctx, tx, rec)
+			if err != nil {
+				return err
+			}
+			job.Source = tv.TypstSource // same document, candidate template version
+			data := job.Data.(RenderData)
+			info.Kind, info.Status = c.DK, "template preview"
+			info.Title = fmt.Sprintf("%s — template v%d", data.Doc.Title, tv.Version)
+			info.Number, info.CustomerName = data.Doc.Number, data.Customer.Name
+			info.Total, info.Currency = data.Totals.Total, rec.H.Currency
 		default:
 			return ErrNotFound
 		}
@@ -529,8 +598,10 @@ func (s *Service) sampleJob(ctx context.Context, tx *gorm.DB, tenantID uuid.UUID
 	}
 	is := issuerSnapshot(&t, bank).V
 	data.Issuer = RenderIssuer{Name: is.Name, LegalName: deref(is.LegalName), RegNo: deref(is.RegNo),
-		TaxRegNo: deref(is.TaxRegNo), Address: deref(is.Address), Phone: deref(is.Phone), Email: deref(is.Email)}
+		TaxRegNo: deref(is.TaxRegNo), Address: deref(is.Address), Phone: deref(is.Phone), Email: deref(is.Email),
+		Website: deref(is.Website)}
 	data.Doc.Currency = t.Currency
+	data.Fields = mergeFields(is.TemplateFields, data.Fields)
 	if is.Bank != nil {
 		data.Bank = &RenderBank{AccountName: is.Bank.AccountName, AccountNumber: is.Bank.AccountNumber,
 			Bank: is.Bank.Bank, Branch: deref(is.Bank.Branch), Swift: deref(is.Bank.Swift)}
@@ -550,4 +621,24 @@ func (s *Service) sampleJob(ctx context.Context, tx *gorm.DB, tenantID uuid.UUID
 	}
 	job.FontDirs = dirs
 	return job, nil
+}
+
+// mergeFields overlays document fields on the business's template fields.
+func mergeFields(business, doc map[string]string) map[string]string {
+	out := map[string]string{}
+	for k, v := range business {
+		out[k] = v
+	}
+	for k, v := range doc {
+		out[k] = v
+	}
+	return out
+}
+
+func renderSections(in []models.Section) []RenderSection {
+	out := make([]RenderSection, 0, len(in))
+	for _, s := range in {
+		out = append(out, RenderSection{Title: s.Title, Body: s.Body, Position: s.Position})
+	}
+	return out
 }

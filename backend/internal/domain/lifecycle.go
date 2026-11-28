@@ -228,7 +228,8 @@ func customerSnapshot(c *models.Customer) models.JSONB[models.CustomerSnapshot] 
 
 func issuerSnapshot(t *models.Tenant, b *models.BankAccount) models.JSONB[models.IssuerSnapshot] {
 	is := models.IssuerSnapshot{Name: t.Name, LegalName: t.LegalName, RegNo: t.RegNo, TaxRegNo: t.TaxRegNo,
-		Address: t.Address, Phone: t.Phone, Email: t.Email, LogoPath: t.LogoPath}
+		Address: t.Address, Phone: t.Phone, Email: t.Email, Website: t.Website, LogoPath: t.LogoPath,
+		TemplateFields: t.TemplateFields.V}
 	if b != nil {
 		is.Bank = &models.BankSnapshot{AccountName: b.AccountName, AccountNumber: b.AccountNumber,
 			Bank: b.Bank, Branch: b.Branch, Swift: b.Swift}
@@ -281,7 +282,7 @@ func (s *Service) Revise(ctx context.Context, a Actor, kind string, id uuid.UUID
 			TenantID: a.TenantID, CustomerID: rec.H.CustomerID, TemplateVersionID: rec.H.TemplateVersionID,
 			BankAccountID: rec.H.BankAccountID, Number: rec.H.Number, Revision: rec.H.Revision + 1,
 			PreviousRevisionID: &prevID, Status: "draft", Title: rec.H.Title, Currency: rec.H.Currency,
-			Terms: rec.H.Terms, Notes: rec.H.Notes,
+			Terms: rec.H.Terms, Notes: rec.H.Notes, Fields: rec.H.Fields, Sections: rec.H.Sections,
 		}
 		for _, it := range rec.Items {
 			li := it.LineItem
@@ -313,7 +314,10 @@ type ConvertInput struct {
 	MilestoneIDs []uuid.UUID `json:"milestone_ids"`
 	// AddonItemIDs: optional add-ons the client accepted ("full" mode); they become normal lines.
 	AddonItemIDs []uuid.UUID `json:"addon_item_ids"`
-	TemplateID   *uuid.UUID  `json:"template_id"`
+	// SkipRecurring leaves recurring services (e.g. yearly hosting) off a "full"
+	// invoice. By default their first period is billed with the project.
+	SkipRecurring bool       `json:"skip_recurring"`
+	TemplateID    *uuid.UUID `json:"template_id"`
 }
 
 // ConvertToInvoices creates draft invoice(s) from a final estimate.
@@ -368,6 +372,9 @@ func (s *Service) ConvertToInvoices(ctx context.Context, a Actor, estimateID uui
 				if it.IsAddon && !accepted[it.ID] {
 					continue
 				}
+				if !it.IsAddon && in.SkipRecurring && periodsPerYear(it.Recurrence) > 0 {
+					continue
+				}
 				li := it.LineItem
 				li.ID, li.TaxName, li.TaxRate, li.LineTotal = uuid.Nil, nil, decimal.NullDecimal{}, decimal.NullDecimal{}
 				inv.Items = append(inv.Items, item{LineItem: li})
@@ -403,7 +410,7 @@ func (s *Service) ConvertToInvoices(ctx context.Context, a Actor, estimateID uui
 			var bases []base
 			idx := map[string]int{}
 			for _, it := range est.Items {
-				if it.IsAddon {
+				if it.IsAddon || periodsPerYear(it.Recurrence) > 0 {
 					continue
 				}
 				k := "none"

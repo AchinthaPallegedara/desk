@@ -53,7 +53,14 @@ type itemInput struct {
 	DiscountValue float64 `json:"discount_value,omitempty" jsonschema:"percent (0-100) or amount, per discount_type"`
 	TaxRateID     string  `json:"tax_rate_id,omitempty" jsonschema:"omit to apply the default tax (see get_business_settings)"`
 	NoTax         bool    `json:"no_tax,omitempty" jsonschema:"true for a tax-exempt line"`
-	IsAddon       bool    `json:"is_addon,omitempty" jsonschema:"estimates only: optional add-on priced separately and NOT included in the total"`
+	IsAddon       bool    `json:"is_addon,omitempty" jsonschema:"estimates only: extra priced separately and NOT included in the total"`
+	Recurrence    string  `json:"recurrence,omitempty" jsonschema:"billing frequency: one_time (default), monthly, quarterly or yearly. On estimates recurring services (hosting, maintenance, retainers) are listed separately with their period and are NOT in the project total; on invoices the period is billed"`
+}
+
+type sectionInput struct {
+	Title    string `json:"title"`
+	Body     string `json:"body" jsonschema:"markdown-lite: '## Subheading', '- bullet', '**bold**'; other lines are paragraphs"`
+	Position string `json:"position,omitempty" jsonschema:"before_items (after the details block), after_items (after totals/payments) or end (default, after terms)"`
 }
 
 type milestoneInput struct {
@@ -64,14 +71,16 @@ type milestoneInput struct {
 }
 
 type docFields struct {
-	TemplateID    *string           `json:"template_id,omitempty" jsonschema:"omit for the default template"`
-	BankAccountID *string           `json:"bank_account_id,omitempty" jsonschema:"omit for the default bank account"`
-	Title         *string           `json:"title,omitempty" jsonschema:"short subject, e.g. 'Website redesign'"`
-	IssueDate     *string           `json:"issue_date,omitempty" jsonschema:"YYYY-MM-DD; defaults to the finalise date"`
-	Terms         *string           `json:"terms,omitempty" jsonschema:"terms and conditions; defaults to the business default"`
-	Notes         *string           `json:"notes,omitempty"`
-	Items         *[]itemInput      `json:"items,omitempty" jsonschema:"line items; when given, REPLACES all existing items"`
-	Milestones    *[]milestoneInput `json:"milestones,omitempty" jsonschema:"estimates only: payment schedule; when given, REPLACES all milestones"`
+	TemplateID    *string            `json:"template_id,omitempty" jsonschema:"omit for the default template"`
+	BankAccountID *string            `json:"bank_account_id,omitempty" jsonschema:"omit for the default bank account"`
+	Title         *string            `json:"title,omitempty" jsonschema:"short subject, e.g. 'Website redesign'"`
+	IssueDate     *string            `json:"issue_date,omitempty" jsonschema:"YYYY-MM-DD; defaults to the finalise date"`
+	Terms         *string            `json:"terms,omitempty" jsonschema:"terms and conditions; defaults to the business default"`
+	Notes         *string            `json:"notes,omitempty"`
+	Items         *[]itemInput       `json:"items,omitempty" jsonschema:"line items; when given, REPLACES all existing items"`
+	Milestones    *[]milestoneInput  `json:"milestones,omitempty" jsonschema:"estimates only: payment schedule; when given, REPLACES all milestones"`
+	Fields        *map[string]string `json:"fields,omitempty" jsonschema:"custom values the template can print, e.g. {\"quotation_no\": \"CLQ-2026-0920-001\", \"delivery\": \"3–4 weeks\"}; snake_case keys; when given, REPLACES the document's fields; empty value removes a key"`
+	Sections      *[]sectionInput    `json:"sections,omitempty" jsonschema:"extra titled content (overview, scope, timeline, exclusions) placed by position; when given, REPLACES all sections"`
 }
 
 type createEstimateInput struct {
@@ -107,10 +116,11 @@ type listDocsInput struct {
 }
 
 type convertInput struct {
-	EstimateID   string   `json:"estimate_id"`
-	Mode         string   `json:"mode" jsonschema:"full = one invoice for the estimate; milestones = one invoice per milestone"`
-	MilestoneIDs []string `json:"milestone_ids,omitempty" jsonschema:"milestones mode: only these (default all unbilled)"`
-	AddonItemIDs []string `json:"addon_item_ids,omitempty" jsonschema:"full mode: add-on items the client accepted"`
+	EstimateID    string   `json:"estimate_id"`
+	Mode          string   `json:"mode" jsonschema:"full = one invoice for the estimate; milestones = one invoice per milestone"`
+	MilestoneIDs  []string `json:"milestone_ids,omitempty" jsonschema:"milestones mode: only these (default all unbilled)"`
+	AddonItemIDs  []string `json:"addon_item_ids,omitempty" jsonschema:"full mode: add-on items the client accepted"`
+	SkipRecurring bool     `json:"skip_recurring,omitempty" jsonschema:"full mode: leave recurring services (e.g. yearly hosting) off the invoice; by default their first period is billed with the project"`
 }
 
 type finaliseInput struct {
@@ -140,6 +150,27 @@ type templateVersionInput struct {
 
 type listTemplatesInput struct {
 	DocType string `json:"doc_type,omitempty" jsonschema:"estimate or invoice (default both)"`
+}
+
+type businessSettingsInput struct {
+	Name                *string            `json:"name,omitempty"`
+	LegalName           *string            `json:"legal_name,omitempty"`
+	RegNo               *string            `json:"reg_no,omitempty" jsonschema:"company registration number"`
+	TaxRegNo            *string            `json:"tax_reg_no,omitempty" jsonschema:"VAT / TIN; empty string clears it"`
+	Address             *string            `json:"address,omitempty"`
+	Phone               *string            `json:"phone,omitempty"`
+	Email               *string            `json:"email,omitempty"`
+	Website             *string            `json:"website,omitempty"`
+	DefaultTerms        *string            `json:"default_terms,omitempty"`
+	DefaultValidityDays *int               `json:"default_validity_days,omitempty"`
+	DefaultPaymentDays  *int               `json:"default_payment_days,omitempty"`
+	TemplateFields      *map[string]string `json:"template_fields,omitempty" jsonschema:"business-level values every template can print (tagline, signatory, licence no.); REPLACES the whole set — read get_business_settings first and send the complete object"`
+}
+
+type previewTemplateInput struct {
+	ID         string `json:"id" jsonschema:"template id"`
+	EstimateID string `json:"estimate_id,omitempty" jsonschema:"render this real estimate with the template instead of sample data (nothing is changed)"`
+	InvoiceID  string `json:"invoice_id,omitempty" jsonschema:"render this real invoice with the template instead of sample data (nothing is changed)"`
 }
 
 type fontInput struct {
@@ -201,7 +232,8 @@ func (f docFields) toDomain(in *domain.DocumentInput) error {
 				tid = &id
 			}
 			items[i] = domain.ItemInput{Description: it.Description, Quantity: num(it.Quantity), UnitPrice: num(it.UnitPrice),
-				DiscountType: it.DiscountType, DiscountValue: num(it.DiscountValue), TaxRateID: tid, NoTax: it.NoTax, IsAddon: it.IsAddon}
+				DiscountType: it.DiscountType, DiscountValue: num(it.DiscountValue), TaxRateID: tid, NoTax: it.NoTax, IsAddon: it.IsAddon,
+				Recurrence: it.Recurrence}
 		}
 		in.Items = &items
 	}
@@ -216,6 +248,14 @@ func (f docFields) toDomain(in *domain.DocumentInput) error {
 			ms[i] = domain.MilestoneInput{Name: m.Name, Percent: num(m.Percent), DueDate: due, Note: &note}
 		}
 		in.Milestones = &ms
+	}
+	in.Fields = f.Fields
+	if f.Sections != nil {
+		secs := make([]models.Section, len(*f.Sections))
+		for i, s := range *f.Sections {
+			secs[i] = models.Section{Title: s.Title, Body: s.Body, Position: s.Position}
+		}
+		in.Sections = &secs
 	}
 	return nil
 }
@@ -254,6 +294,23 @@ func (s *Server) register(srv *mcp.Server) {
 				return nil, nil, s.toolErr(err)
 			}
 			return nil, st, nil
+		})
+
+	mcp.AddTool(srv, &mcp.Tool{Name: "update_business_settings", Annotations: writes("Update business settings"),
+		Description: "Update the business details printed on documents (name, reg/VAT numbers, address, contact, website), defaults, and template_fields (custom values every template can print). Only given fields change."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in businessSettingsInput) (*mcp.CallToolResult, any, error) {
+			a, err := s.actor(ctx)
+			if err != nil {
+				return nil, nil, err
+			}
+			t, err := s.svc.UpdateTenant(ctx, a, domain.TenantInput{Name: in.Name, LegalName: in.LegalName, RegNo: in.RegNo,
+				TaxRegNo: in.TaxRegNo, Address: in.Address, Phone: in.Phone, Email: in.Email, Website: in.Website,
+				DefaultTerms: in.DefaultTerms, DefaultValidityDays: in.DefaultValidityDays, DefaultPaymentDays: in.DefaultPaymentDays,
+				TemplateFields: in.TemplateFields})
+			if err != nil {
+				return nil, nil, s.toolErr(err)
+			}
+			return nil, t, nil
 		})
 
 	// Customers
@@ -578,7 +635,7 @@ func (s *Server) register(srv *mcp.Server) {
 			if err != nil {
 				return nil, nil, err
 			}
-			ci := domain.ConvertInput{Mode: trimLower(in.Mode)}
+			ci := domain.ConvertInput{Mode: trimLower(in.Mode), SkipRecurring: in.SkipRecurring}
 			for _, m := range in.MilestoneIDs {
 				mid, err := parseID(m, "milestone_ids")
 				if err != nil {

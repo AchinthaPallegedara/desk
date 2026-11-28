@@ -12,6 +12,7 @@ import (
 	"github.com/claviq/desk/backend/assets"
 	"github.com/claviq/desk/backend/internal/models"
 	"github.com/claviq/desk/backend/internal/render"
+	"github.com/claviq/desk/backend/internal/signing"
 )
 
 type TemplateView struct {
@@ -316,9 +317,10 @@ func SampleData(docType string) RenderData {
 		Doc: RenderDoc{Kind: docType, Title: "Estimate", Subject: "Website redesign and booking system",
 			Number: "EST-2026-0001", IsDraft: false, IssueDate: "26 Nov 2026", ValidUntil: "26 Dec 2026",
 			Currency: "LKR", Notes: "Scope covers design, development and two rounds of revisions.",
-			Terms: "1. This document is valid for 30 days from the date of issue.\n2. Work begins on receipt of the first payment.\n3. Prices exclude third-party licence and hosting fees unless stated."},
+			Terms: "1. Validity: This document is valid for 30 days from the date of issue.\n2. Payment Terms: Work begins on receipt of the first payment.\n3. Exclusions: Prices exclude third-party licence fees unless stated."},
 		Issuer: RenderIssuer{Name: "Your Business (Pvt) Ltd", RegNo: "PV 000000", TaxRegNo: "000000000-7000",
-			Address: "No. 1, Main Street, Colombo 03", Phone: "+94 77 000 0000", Email: "hello@example.com"},
+			Address: "No. 1, Main Street, Colombo 03", Phone: "+94 77 000 0000", Email: "hello@example.com",
+			Website: "www.example.com"},
 		Customer: RenderCustomer{Name: "Nimal Perera", Company: "Perera Holdings", Address: "45 Galle Road, Colombo 03",
 			Phone: "+94 71 555 0101", Email: "nimal@example.lk"},
 		Items: []RenderItem{
@@ -326,10 +328,16 @@ func SampleData(docType string) RenderData {
 			{No: 2, Description: "Visual design — 8 page templates", Quantity: "8", UnitPrice: "25,000.00", Discount: "10% (−20,000.00)", DiscountAmount: "20,000.00", Tax: "VAT 18%", Amount: "200,000.00", Net: "180,000.00"},
 			{No: 3, Description: "Development and CMS integration", Quantity: "120", UnitPrice: "4,500.00", Tax: "VAT 18%", Amount: "540,000.00", Net: "540,000.00"},
 		},
-		Addons:      []RenderItem{{No: 1, Description: "Annual maintenance package", Quantity: "1", UnitPrice: "120,000.00", Tax: "VAT 18%", Amount: "120,000.00", Net: "120,000.00"}},
+		Recurring: []RenderItem{
+			{No: 1, Description: "Managed hosting & security maintenance", Quantity: "1", UnitPrice: "60,000.00", Tax: "VAT 18%",
+				Amount: "60,000.00", Net: "60,000.00", Recurrence: "yearly", Period: "/ year"},
+		},
+		Addons:      []RenderItem{{No: 1, Description: "SMS gateway integration", Quantity: "1", UnitPrice: "120,000.00", Tax: "VAT 18%", Amount: "120,000.00", Net: "120,000.00"}},
 		AddonsTotal: "141,600.00",
 		Totals: RenderTotals{Subtotal: "890,000.00", Discount: "20,000.00", Tax: "156,600.00", Total: "1,026,600.00",
-			Taxes: []RenderTax{{Name: "VAT", Rate: "18", Amount: "156,600.00"}}},
+			Taxes:          []RenderTax{{Name: "VAT", Rate: "18", Amount: "156,600.00"}},
+			Recurring:      []RenderRecurring{{Recurrence: "yearly", Period: "/ year", Net: "60,000.00", Tax: "10,800.00", Total: "70,800.00"}},
+			FirstYearTotal: "1,097,400.00"},
 		Milestones: []RenderMilestone{
 			{Name: "Kick-off", Note: "On signing", Percent: "30", Amount: "307,980.00", DueDate: "01 Dec 2026"},
 			{Name: "Design approval", Percent: "20", Amount: "205,320.00", DueDate: "15 Dec 2026"},
@@ -339,11 +347,59 @@ func SampleData(docType string) RenderData {
 		},
 		Bank: &RenderBank{AccountName: "Your Business (Pvt) Ltd", AccountNumber: "0000 0000 0000", Bank: "Commercial Bank",
 			Branch: "Colombo", Swift: "CCEYLKLX"},
+		Fields: map[string]string{"tagline": "Design • Software • Digital", "delivery": "6–8 weeks from confirmation"},
+		Sections: []RenderSection{
+			{Title: "Project Overview", Position: "before_items",
+				Body: "A responsive booking website.\n## Scope\n- **Design:** 8 page templates\n- **Build:** CMS and booking engine"},
+			{Title: "Timeline", Position: "after_items", Body: "**Estimated delivery:** 6–8 weeks from confirmation."},
+			{Title: "Support", Position: "end", Body: "Includes 30 days of bug-fixing support after launch."},
+		},
 	}
 	if docType == KindInvoice {
 		d.Doc.Title, d.Doc.Number, d.Doc.ValidUntil = "Invoice", "INV-2026-0001", ""
 		d.Doc.DueDate, d.Doc.EstimateNumber = "10 Dec 2026", "EST-2026-0001"
 		d.Addons, d.AddonsTotal, d.Milestones = []RenderItem{}, "", []RenderMilestone{}
+		// On invoices a recurring service is billed for the period, as a normal line.
+		d.Items = append(d.Items, RenderItem{No: 4, Description: "Managed hosting & security maintenance (Dec 2026 – Nov 2027)",
+			Quantity: "1", UnitPrice: "60,000.00", Tax: "VAT 18%", Amount: "60,000.00", Net: "60,000.00", Recurrence: "yearly", Period: "/ year"})
+		d.Recurring = []RenderItem{}
+		d.Totals = RenderTotals{Subtotal: "950,000.00", Discount: "20,000.00", Tax: "167,400.00", Total: "1,097,400.00",
+			Taxes: []RenderTax{{Name: "VAT", Rate: "18", Amount: "167,400.00"}}, Recurring: []RenderRecurring{}}
 	}
 	return d
+}
+
+// TemplatePreviewForDocument renders a real estimate/invoice with a template's
+// current version, without changing the document. Use it to try a design on real data.
+func (s *Service) TemplatePreviewForDocument(ctx context.Context, a Actor, templateID uuid.UUID, kind string, docID uuid.UUID) (*Links, error) {
+	if err := checkKind(kind); err != nil {
+		return nil, err
+	}
+	var vid uuid.UUID
+	err := s.tx(ctx, a, func(tx *gorm.DB) error {
+		var t models.Template
+		if err := tx.First(&t, "id = ?", templateID).Error; err != nil {
+			return err
+		}
+		if t.DocType != kind {
+			return invalid("template %q is an %s template, not %s", t.Name, t.DocType, kind)
+		}
+		if t.CurrentVersionID == nil {
+			return invalid("template has no version")
+		}
+		if _, err := loadDoc(tx, kind, docID, false); err != nil {
+			return err
+		}
+		vid = *t.CurrentVersionID
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	tok, err := signing.Sign(s.links, linkClaims{K: "x", I: vid, T: a.TenantID, DK: kind, D: docID}, linkTTL)
+	if err != nil {
+		return nil, err
+	}
+	return &Links{PreviewURL: s.publicURL + "/p/" + tok, PDFURL: s.publicURL + "/api/public/p/" + tok + "/pdf",
+		ExpiresAt: time.Now().Add(linkTTL)}, nil
 }

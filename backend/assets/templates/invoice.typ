@@ -35,6 +35,24 @@
 #let caption(body) = text(7.5pt, weight: "medium", fill: muted, body)
 // Section headings stick to the block that follows them (never orphaned at a page end).
 #let section(title) = block(sticky: true, above: 14pt, below: 5pt, text(10pt, weight: "semibold", title))
+
+// Markdown-lite for sections: "## Subheading", "- bullet", "**bold**", other lines = paragraphs.
+#let inline(t) = t.split("**").enumerate().map(((i, p)) => if calc.odd(i) { strong(p) } else { p }).join()
+#let md(body) = {
+  let bullets = ()
+  for l in body.split("\n").map(l => l.trim()) {
+    if l.starts-with("- ") { bullets.push(inline(l.slice(2))); continue }
+    if bullets.len() > 0 { list(..bullets); bullets = () }
+    if l.starts-with("## ") { block(sticky: true, above: 8pt, below: 4pt, text(9pt, weight: "semibold", l.slice(3))) }
+    else if l != "" { par(inline(l)) }
+  }
+  if bullets.len() > 0 { list(..bullets) }
+}
+// Per-document sections, placed by position (before_items | after_items | end).
+#let sections-at(pos) = for s in data.sections.filter(s => s.position == pos) {
+  section(s.title)
+  block(text(8.5pt, md(s.body)))
+}
 #let joined(sep, ..parts) = parts.pos().filter(p => p != "").join(sep, default: "")
 #let lines(..parts) = parts.pos().filter(p => p != "" and p != none).join(linebreak(), default: [])
 
@@ -52,7 +70,8 @@
     #text(8pt, fill: muted, lines(
       if issuer.logo != "" { issuer.name } else { "" },
       issuer.address,
-      joined(" · ", issuer.phone, issuer.email),
+      joined(" · ", issuer.phone, issuer.email, issuer.website),
+      data.fields.at("tagline", default: ""),
     ))
   ],
   align(right)[
@@ -100,6 +119,7 @@
 }
 
 #v(8pt)
+#sections-at("before_items")
 
 // ---------- line items ----------
 #let item-table(rows) = table(
@@ -113,7 +133,9 @@
   ),
   ..rows.map(it => (
     text(fill: muted, str(it.no)),
-    [#it.description #if it.discount != "" { linebreak(); text(7.5pt, fill: muted)[Discount #it.discount] }],
+    [#it.description
+      #if it.discount != "" { linebreak(); text(7.5pt, fill: muted)[Discount #it.discount] }
+      #if it.period != "" { linebreak(); text(7.5pt, fill: muted)[Billed #it.recurrence] }],
     it.quantity,
     it.unit_price,
     text(fill: muted, if it.tax != "" { it.tax } else { "—" }),
@@ -145,6 +167,8 @@
   #text(12pt, weight: "semibold", fill: accent)[#doc.currency #data.totals.total]
 ])
 
+#sections-at("after_items")
+
 // ---------- notes, bank, terms ----------
 #if doc.notes != "" {
   section[Notes]
@@ -173,3 +197,5 @@
   section[Terms and conditions]
   block(text(8pt, fill: rgb("#374151"), doc.terms))
 }
+
+#sections-at("end")

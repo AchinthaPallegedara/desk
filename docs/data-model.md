@@ -285,3 +285,12 @@ erDiagram
 
 - **One tax per line item.** Sri Lankan stacked taxes (SSCL charged, then VAT on value + SSCL) don't fit this model. If the owner's invoices need SSCL, add `estimate_item_taxes` and `invoice_item_taxes` (item_id, tax_rate_id, rate, sequence, compound) before go-live. Left as an open question because it changes the totals engine.
 - **Credit notes and voiding issued invoices** are deferred to Phase 3 (payments). Until then, issued invoices are corrected by revision.
+
+
+## 8. Additions after Phase 1 (migration 00003)
+
+| Change | Why |
+|---|---|
+| `estimate_items.recurrence`, `invoice_items.recurrence` (`none`/`monthly`/`quarterly`/`yearly`) | Recurring services (hosting, maintenance). On estimates they are excluded from the project total and milestones; on invoices the period is billed. |
+| `tenants.website`, `tenants.template_fields jsonb` | Business details/branding values any template can print. Frozen into `issuer_snapshot` at finalise. |
+| `estimates/invoices.fields jsonb`, `.sections jsonb` | Per-document custom values and positioned extra sections, so templates can show anything the owner asks for via AI. Immutable on final documents like every other column. |

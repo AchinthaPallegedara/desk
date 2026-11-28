@@ -27,7 +27,7 @@ import {
   type Settings,
   type TemplateView,
 } from "@/lib/api";
-import { date, docLabel, docNumber, draftTotals, money } from "@/lib/format";
+import { date, docLabel, docNumber, draftTotals, money, periodLabel, type Recurrence } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 // ---------- editor state ----------
@@ -40,6 +40,7 @@ interface ItemState {
   discount_type: "none" | "percent" | "amount";
   discount_value: string;
   tax: string; // "default" | "none" | tax rate id
+  recurrence: Recurrence;
   is_addon: boolean;
 }
 
@@ -78,6 +79,7 @@ const blankItem = (addon = false): ItemState => ({
   discount_value: "",
   tax: "default",
   is_addon: addon,
+  recurrence: "none",
 });
 
 function fromDoc(d: DocumentView) {
@@ -101,6 +103,7 @@ function fromDoc(d: DocumentView) {
     discount_value: it.discount_type === "none" ? "" : it.discount_value,
     tax: it.tax_rate_id ?? "none",
     is_addon: it.is_addon,
+    recurrence: it.recurrence ?? "none",
   }));
   const milestones: MilestoneState[] = (d.milestones ?? []).map((m) => ({
     key: m.id,
@@ -193,7 +196,14 @@ function Editor({
     const r = settings.tax_rates.find((t) => t.id === tax);
     return r ? Number(r.rate) : null;
   };
-  const totals = draftTotals(items.map((it) => ({ ...it, discount_type: effectiveDiscountType(it), taxRate: rateFor(it.tax) })));
+  const totals = draftTotals(
+    items.map((it) => ({
+      ...it,
+      discount_type: effectiveDiscountType(it),
+      taxRate: rateFor(it.tax),
+      recurring: kind === "estimate" ? it.recurrence : "none",
+    })),
+  );
   const pctSum = milestones.reduce((s, m) => s + (Number(m.percent) || 0), 0);
 
   const touch = () => setDirty(true);
@@ -227,6 +237,7 @@ function Editor({
           discount_value: effectiveDiscountType(it) === "none" ? "0" : it.discount_value,
           ...(it.tax === "none" ? { no_tax: true } : it.tax === "default" ? {} : { tax_rate_id: it.tax }),
           ...(kind === "estimate" ? { is_addon: it.is_addon } : {}),
+          recurrence: it.recurrence,
         })),
     };
     if (h.bank_account_id) body.bank_account_id = h.bank_account_id;
@@ -542,6 +553,11 @@ function Editor({
               tax={totals.tax}
               total={totals.total}
               addons={kind === "estimate" ? totals.addons : 0}
+              recurring={Object.entries(totals.recurring).map(([r, amt]) => ({
+                label: periodLabel[r as Recurrence],
+                total: amt ?? 0,
+              }))}
+              firstYear={Object.keys(totals.recurring).length > 0 ? totals.firstYear : undefined}
             />
             {dirty && doc && <p className="mt-3 text-xs text-muted-foreground">Unsaved changes.</p>}
           </Section>
@@ -630,6 +646,19 @@ function ItemsEditor({
               />
             </Field>
             <div className="col-span-12 flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-3">
+                <SelectField
+                  value={it.recurrence}
+                  onValueChange={(v) => setItem(it.key, { recurrence: v as Recurrence })}
+                  className="h-7 w-32 text-xs"
+                  aria-label="Billing"
+                  options={[
+                    { value: "none", label: "One-time" },
+                    { value: "monthly", label: "Monthly" },
+                    { value: "quarterly", label: "Quarterly" },
+                    { value: "yearly", label: "Yearly" },
+                  ]}
+                />
               {kind === "estimate" ? (
                 <div className="flex items-center gap-2">
                   <Switch
@@ -641,12 +670,12 @@ function ItemsEditor({
                     Optional add-on
                   </Label>
                 </div>
-              ) : (
-                <span />
-              )}
+              ) : null}
+              </div>
               <span className="text-sm">
                 <span className="mr-2 text-xs text-muted-foreground">Amount</span>
                 <span className="font-medium tabular-nums">{money(line.gross)}</span>
+                {it.recurrence !== "none" && <span className="ml-1 text-xs text-muted-foreground">{periodLabel[it.recurrence]}</span>}
                 {line.disc > 0 && <span className="ml-1 text-xs text-muted-foreground tabular-nums">(−{money(line.disc)})</span>}
               </span>
             </div>
@@ -665,6 +694,8 @@ function TotalsTable({
   total,
   addons,
   taxes,
+  recurring,
+  firstYear,
 }: {
   currency: string;
   subtotal: number | string;
@@ -673,6 +704,8 @@ function TotalsTable({
   total: number | string;
   addons?: number | string;
   taxes?: { name: string; rate: string; amount: string }[];
+  recurring?: { label: string; total: number | string }[];
+  firstYear?: number | string;
 }) {
   return (
     <dl className="grid grid-cols-[1fr_auto] gap-y-1.5 text-sm">
@@ -705,6 +738,20 @@ function TotalsTable({
         <>
           <dt className="pt-2 text-xs text-muted-foreground">Add-ons (not in total)</dt>
           <dd className="pt-2 text-right text-xs tabular-nums text-muted-foreground">{money(addons)}</dd>
+        </>
+      )}
+      {recurring?.map((r) => (
+        <div key={r.label} className="contents">
+          <dt className="pt-2 text-xs text-muted-foreground">Recurring services (not in total)</dt>
+          <dd className="pt-2 text-right text-xs tabular-nums text-muted-foreground">
+            {money(r.total)} {r.label}
+          </dd>
+        </div>
+      ))}
+      {firstYear !== undefined && (
+        <>
+          <dt className="text-xs font-medium">Project + first year</dt>
+          <dd className="text-right text-xs font-medium tabular-nums">{money(firstYear, currency)}</dd>
         </>
       )}
     </dl>
@@ -848,6 +895,8 @@ function IssuedView({ doc, onChange }: { doc: DocumentView; onChange: (d: Docume
               total={doc.totals.total}
               taxes={doc.totals.taxes}
               addons={doc.totals.addons_total}
+              recurring={doc.totals.recurring?.map((r) => ({ label: r.label, total: r.total }))}
+              firstYear={doc.totals.first_year_total || undefined}
             />
           </Section>
           <Section title="Details">
@@ -912,7 +961,10 @@ function ReadOnlyItems({ items }: { items: DocumentView["items"] }) {
               {it.tax_name ? ` · ${it.tax_name} ${it.tax_rate}%` : " · no tax"}
             </p>
           </div>
-          <span className="font-medium tabular-nums">{money(it.gross)}</span>
+          <span className="font-medium tabular-nums">
+            {money(it.gross)}
+            {it.period_label && <span className="ml-1 text-xs font-normal text-muted-foreground">{it.period_label}</span>}
+          </span>
         </li>
       ))}
     </ul>

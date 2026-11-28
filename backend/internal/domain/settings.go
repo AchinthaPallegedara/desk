@@ -56,6 +56,10 @@ type TenantInput struct {
 	DefaultTerms        *string `json:"default_terms"`
 	DefaultValidityDays *int    `json:"default_validity_days"`
 	DefaultPaymentDays  *int    `json:"default_payment_days"`
+	Website             *string `json:"website"`
+	// TemplateFields: business-level values any template can print (tagline, …).
+	// When given it REPLACES the whole set; an empty value removes a key.
+	TemplateFields *map[string]string `json:"template_fields"`
 }
 
 func (s *Service) UpdateTenant(ctx context.Context, a Actor, in TenantInput) (*models.Tenant, error) {
@@ -79,6 +83,14 @@ func (s *Service) UpdateTenant(ctx context.Context, a Actor, in TenantInput) (*m
 	setOpt("phone", in.Phone)
 	setOpt("email", in.Email)
 	setOpt("default_terms", in.DefaultTerms)
+	setOpt("website", in.Website)
+	if in.TemplateFields != nil {
+		f, err := cleanFields(*in.TemplateFields)
+		if err != nil {
+			return nil, err
+		}
+		upd["template_fields"] = models.NewJSONB(f)
+	}
 	if in.Currency != nil {
 		c := strings.ToUpper(strings.TrimSpace(*in.Currency))
 		if len(c) != 3 {

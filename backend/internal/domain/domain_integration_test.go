@@ -3,10 +3,10 @@ package domain_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"image"
 	"image/color"
 	"image/png"
-	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -348,5 +348,103 @@ func TestTemplatePreviewUsesRealBusinessAndLogo(t *testing.T) {
 	info, err := e.svc.PreviewInfo(ctx, links.PreviewURL[len("http://localhost:3000/p/"):])
 	if err != nil || info.Pages != 1 {
 		t.Fatalf("preview: %+v %v", info, err)
+	}
+}
+
+// ISL-style quotation: 65,000 project fee + 10,000/year hosting, 50/50 milestones.
+func TestRecurringServices(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	a := e.tenant(t)
+	name := "ISL"
+	c, _ := e.svc.CreateCustomer(ctx, a, domain.CustomerInput{Name: &name})
+	items := []domain.ItemInput{
+		{Description: "Website", Quantity: d("1"), UnitPrice: d("50000"), NoTax: true},
+		{Description: "SEO", Quantity: d("1"), UnitPrice: d("10000"), NoTax: true},
+		{Description: "Launch", Quantity: d("1"), UnitPrice: d("5000"), NoTax: true},
+		{Description: "Hosting", Quantity: d("1"), UnitPrice: d("10000"), NoTax: true, Recurrence: "annual"},
+		{Description: "Support retainer", Quantity: d("1"), UnitPrice: d("2000"), NoTax: true, Recurrence: "monthly", IsAddon: true},
+	}
+	ms := []domain.MilestoneInput{{Name: "Advance", Percent: d("50")}, {Name: "Balance", Percent: d("50")}}
+	fields := map[string]string{"quotation_no": "CLQ-2026-0920-001", "delivery": "3–4 weeks"}
+	secs := []models.Section{{Title: "Project Overview", Body: "Modern site.\n- **Next.js**", Position: "before_items"}}
+	est, err := e.svc.CreateDocument(ctx, a, domain.KindEstimate, domain.DocumentInput{CustomerID: &c.ID,
+		Items: &items, Milestones: &ms, Fields: &fields, Sections: &secs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tt := est.Totals
+	if tt.Total != "65000.00" || tt.FirstYearTotal != "75000.00" || len(tt.Recurring) != 1 || tt.Recurring[0].Total != "10000.00" {
+		t.Fatalf("totals: %+v", tt)
+	}
+	if est.Milestones[0].Amount != "32500.00" {
+		t.Fatalf("milestones must split the project total only: %+v", est.Milestones)
+	}
+	if est.Items[3].Recurrence != "yearly" || est.Items[3].PeriodLabel != "/ year" {
+		t.Fatalf("recurrence not normalised: %+v", est.Items[3])
+	}
+	if est.Fields["quotation_no"] != "CLQ-2026-0920-001" || len(est.Sections) != 1 {
+		t.Fatalf("fields/sections: %+v %+v", est.Fields, est.Sections)
+	}
+
+	// Bad inputs are rejected with clear messages.
+	bad := map[string]string{"Bad Key": "x"}
+	if _, err := e.svc.UpdateDocument(ctx, a, domain.KindEstimate, est.ID, domain.DocumentInput{Fields: &bad}); err == nil {
+		t.Fatal("invalid field key accepted")
+	}
+	badSec := []models.Section{{Title: "X", Position: "sideways"}}
+	if _, err := e.svc.UpdateDocument(ctx, a, domain.KindEstimate, est.ID, domain.DocumentInput{Sections: &badSec}); err == nil {
+		t.Fatal("invalid section position accepted")
+	}
+
+	// A template that uses the new data compiles, and the real document renders with it.
+	src := `#let data = json("data.json")
+#assert(data.totals.first_year_total != "", message: "first year missing")
+#assert(data.recurring.len() > 0 and data.recurring.at(0).period == "/ year", message: "recurring missing")
+#data.fields.at("quotation_no", default: "")
+#for s in data.sections [ #s.title (#s.position) ]`
+	tn := "Uses new data"
+	tv, err := e.svc.CreateTemplate(ctx, a, domain.TemplateInput{Name: &tn, DocType: "estimate", Source: &src})
+	if err != nil {
+		t.Fatalf("template using recurring/fields/sections: %v", err)
+	}
+	l, err := e.svc.TemplatePreviewForDocument(ctx, a, tv.ID, domain.KindEstimate, est.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info, err := e.svc.PreviewInfo(ctx, l.PreviewURL[len("http://localhost:3000/p/"):]); err != nil || info.Pages != 1 {
+		t.Fatalf("document preview with candidate template: %+v %v", info, err)
+	}
+
+	// Finalise freezes; first-year total still computed from snapshots; revision keeps fields.
+	fin, err := e.svc.Finalise(ctx, a, domain.KindEstimate, est.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fin.Totals.Total != "65000.00" || fin.Totals.FirstYearTotal != "75000.00" {
+		t.Fatalf("final totals: %+v", fin.Totals)
+	}
+
+	// Full conversion bills the first year of hosting with the project: 75,000.
+	invs, err := e.svc.ConvertToInvoices(ctx, a, est.ID, domain.ConvertInput{Mode: "full"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if invs[0].Totals.Total != "75000.00" || invs[0].Totals.FirstYearTotal != "" {
+		t.Fatalf("invoice should bill the recurring period: %+v", invs[0].Totals)
+	}
+
+	// Milestone conversion on another estimate ignores the recurring service.
+	est2, _ := e.svc.CreateDocument(ctx, a, domain.KindEstimate, domain.DocumentInput{CustomerID: &c.ID, Items: &items, Milestones: &ms})
+	if _, err := e.svc.Finalise(ctx, a, domain.KindEstimate, est2.ID); err != nil {
+		t.Fatal(err)
+	}
+	mi, err := e.svc.ConvertToInvoices(ctx, a, est2.ID, domain.ConvertInput{Mode: "milestones"})
+	if err != nil || len(mi) != 2 || mi[0].Totals.Total != "32500.00" {
+		t.Fatalf("milestone invoices: %v %+v", err, mi)
+	}
+	rev, err := e.svc.Revise(ctx, a, domain.KindEstimate, fin.ID)
+	if err == nil && (rev.Fields["quotation_no"] == "" || len(rev.Sections) != 1) {
+		t.Fatal("revision lost fields/sections")
 	}
 }

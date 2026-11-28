@@ -10,7 +10,8 @@ Remote MCP server at `desk.claviq.com/mcp`, inside the Go service (official Go M
 | Estimates | create estimate, update estimate, list/search estimates |
 | Invoices | create invoice, update invoice, list/search invoices |
 | Templates | create template, update template |
-| Fonts | list fonts |
+| Fonts | list fonts, add Google font |
+| Business | get business settings, update business settings (details, website, template_fields) |
 | Documents | finalise document, get preview link, get PDF link |
 
 Implied by the Phase 1 scope (not explicitly named — confirm before building):
@@ -32,3 +33,10 @@ Implied by the Phase 1 scope (not explicitly named — confirm before building):
 ## Skills (optional)
 
 Skills can teach the AI house rules — template style, pricing conventions — and include example Typst templates to improve template quality.
+
+## Added after Phase 1
+- Items accept `recurrence` (one_time / monthly / quarterly / yearly).
+- Estimates and invoices accept `fields` (custom template values) and `sections` (positioned extra content).
+- `update_business_settings` lets the AI change business details and business-wide template fields.
+- `preview_template` can render a real estimate/invoice (`estimate_id` / `invoice_id`) with a candidate template.
+- `convert_estimate_to_invoices` accepts `skip_recurring`.

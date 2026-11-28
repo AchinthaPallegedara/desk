@@ -50,6 +50,8 @@ export interface ItemView {
   tax_name?: string;
   tax_rate?: string;
   is_addon: boolean;
+  recurrence: "none" | "monthly" | "quarterly" | "yearly";
+  period_label?: string;
   gross: string;
   discount_amount: string;
   net: string;
@@ -74,6 +76,8 @@ export interface Totals {
   total: string;
   taxes: { name: string; rate: string; amount: string }[];
   addons_total?: string;
+  recurring?: { recurrence: string; label: string; net: string; tax: string; total: string }[];
+  first_year_total?: string;
 }
 
 export interface DocumentView {
@@ -146,6 +150,8 @@ export interface Tenant {
   default_terms: string | null;
   default_validity_days: number;
   default_payment_days: number;
+  website: string | null;
+  template_fields: Record<string, string> | null;
 }
 
 export interface Settings {

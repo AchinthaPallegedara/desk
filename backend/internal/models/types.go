@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"time"
 )
@@ -23,8 +24,18 @@ func (j JSONB[T]) Value() (driver.Value, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Nil maps/slices are stored as {} / [] so jsonb_typeof checks hold.
+	if string(b) == "null" {
+		switch reflect.TypeOf((*T)(nil)).Elem().Kind() {
+		case reflect.Map, reflect.Struct:
+			return "{}", nil
+		case reflect.Slice, reflect.Array:
+			return "[]", nil
+		}
+	}
 	return string(b), nil
 }
+
 
 func (j *JSONB[T]) Scan(src any) error {
 	switch v := src.(type) {

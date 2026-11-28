@@ -45,13 +45,20 @@ export interface DraftLine {
   discount_value: string;
   taxRate: number | null; // percent, or null for no tax
   is_addon: boolean;
+  // Estimates only: recurring services are not part of the project total.
+  recurring?: Recurrence;
 }
+
+export type Recurrence = "none" | "monthly" | "quarterly" | "yearly";
+export const periodsPerYear: Record<Recurrence, number> = { none: 0, monthly: 12, quarterly: 4, yearly: 1 };
+export const periodLabel: Record<Recurrence, string> = { none: "", monthly: "/ month", quarterly: "/ quarter", yearly: "/ year" };
 
 export function draftTotals(lines: DraftLine[]) {
   let subtotal = 0,
     discount = 0,
     tax = 0,
     addons = 0;
+  const recurring: Partial<Record<Recurrence, number>> = {};
   // Per line: gross = qty × price (the "amount" shown), disc = line discount.
   const lines_: { gross: number; disc: number }[] = [];
   for (const l of lines) {
@@ -69,9 +76,18 @@ export function draftTotals(lines: DraftLine[]) {
       addons += net + t;
       continue;
     }
+    if (l.recurring && l.recurring !== "none") {
+      recurring[l.recurring] = (recurring[l.recurring] ?? 0) + net + t;
+      continue;
+    }
     subtotal += gross;
     discount += d;
     tax += t;
   }
-  return { subtotal, discount, tax, total: subtotal - discount + tax, addons, lines: lines_ };
+  const total = subtotal - discount + tax;
+  const firstYear = Object.entries(recurring).reduce(
+    (sum, [r, amt]) => sum + (amt ?? 0) * periodsPerYear[r as Recurrence],
+    total,
+  );
+  return { subtotal, discount, tax, total, addons, recurring, firstYear, lines: lines_ };
 }

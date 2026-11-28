@@ -76,6 +76,7 @@ Env: `backend/.env` (from `.env.example`), `web/.env.local`.
 | `docs/data-model.md` | **Revised** schema (supersedes the PDF's ER): tables, types, constraints, document lifecycle, change log |
 | `docs/mcp-tools.md` | MCP tool surface the AI uses, and the rules for AI behaviour |
 | `docs/open-questions.md` | Gaps and ambiguities in the spec still to be decided |
+| `docs/roadmap.md` | What's next, incl. the payment.lk connector design (Phase 3, not built) |
 
 ## Tech stack (fixed decisions)
 

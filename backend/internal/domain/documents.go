@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -38,6 +39,8 @@ type ItemInput struct {
 	TaxRateID     *uuid.UUID      `json:"tax_rate_id"`    // nil + !NoTax => tenant default tax
 	NoTax         bool            `json:"no_tax"`
 	IsAddon       bool            `json:"is_addon"` // estimates only
+	// Recurrence: "" / "none" (one-time), "monthly", "quarterly" or "yearly".
+	Recurrence string `json:"recurrence"`
 }
 
 type MilestoneInput struct {
@@ -62,6 +65,10 @@ type DocumentInput struct {
 	Notes         *string           `json:"notes"`
 	Items         *[]ItemInput      `json:"items"`
 	Milestones    *[]MilestoneInput `json:"milestones"`
+	// Fields: free-form values for templates (merged over the business's template fields).
+	Fields *map[string]string `json:"fields"`
+	// Sections: extra titled blocks; when given, REPLACES all sections.
+	Sections *[]models.Section `json:"sections"`
 }
 
 // ---------- views ----------
@@ -93,6 +100,8 @@ type ItemView struct {
 	DiscountAmount string     `json:"discount_amount"`
 	Net            string     `json:"net"`
 	Tax            string     `json:"tax"`
+	Recurrence     string     `json:"recurrence"`
+	PeriodLabel    string     `json:"period_label,omitempty"`
 }
 
 type MilestoneView struct {
@@ -112,6 +121,14 @@ type TaxView struct {
 	Amount string `json:"amount"`
 }
 
+type RecurringView struct {
+	Recurrence string `json:"recurrence"`
+	Label      string `json:"label"`
+	Net        string `json:"net"`
+	Tax        string `json:"tax"`
+	Total      string `json:"total"`
+}
+
 type TotalsView struct {
 	Subtotal    string    `json:"subtotal"`
 	Discount    string    `json:"discount"`
@@ -119,35 +136,40 @@ type TotalsView struct {
 	Total       string    `json:"total"`
 	Taxes       []TaxView `json:"taxes"`
 	AddonsTotal string    `json:"addons_total,omitempty"`
+	// Recurring services on estimates (not in Total) and Total + their first 12 months.
+	Recurring      []RecurringView `json:"recurring,omitempty"`
+	FirstYearTotal string          `json:"first_year_total,omitempty"`
 }
 
 type DocumentView struct {
-	Kind               string          `json:"kind"`
-	ID                 uuid.UUID       `json:"id"`
-	Number             *string         `json:"number"`
-	Revision           int             `json:"revision"`
-	Status             string          `json:"status"`
-	Title              *string         `json:"title"`
-	Currency           string          `json:"currency"`
-	IssueDate          *models.Date    `json:"issue_date"`
-	ValidUntil         *models.Date    `json:"valid_until,omitempty"`
-	DueDate            *models.Date    `json:"due_date,omitempty"`
-	Terms              *string         `json:"terms"`
-	Notes              *string         `json:"notes"`
-	Customer           CustomerRef     `json:"customer"`
-	Template           TemplateRef     `json:"template"`
-	BankAccountID      *uuid.UUID      `json:"bank_account_id"`
-	EstimateID         *uuid.UUID      `json:"estimate_id,omitempty"`
-	EstimateNumber     *string         `json:"estimate_number,omitempty"`
-	PreviousRevisionID *uuid.UUID      `json:"previous_revision_id,omitempty"`
-	Items              []ItemView      `json:"items"`
-	Milestones         []MilestoneView `json:"milestones,omitempty"`
-	Totals             TotalsView      `json:"totals"`
-	Invoices           []DocSummary    `json:"invoices,omitempty"`
-	Warnings           []string        `json:"warnings,omitempty"`
-	FinalisedAt        *time.Time      `json:"finalised_at,omitempty"`
-	CreatedAt          time.Time       `json:"created_at"`
-	UpdatedAt          time.Time       `json:"updated_at"`
+	Kind               string            `json:"kind"`
+	ID                 uuid.UUID         `json:"id"`
+	Number             *string           `json:"number"`
+	Revision           int               `json:"revision"`
+	Status             string            `json:"status"`
+	Title              *string           `json:"title"`
+	Currency           string            `json:"currency"`
+	IssueDate          *models.Date      `json:"issue_date"`
+	ValidUntil         *models.Date      `json:"valid_until,omitempty"`
+	DueDate            *models.Date      `json:"due_date,omitempty"`
+	Terms              *string           `json:"terms"`
+	Notes              *string           `json:"notes"`
+	Customer           CustomerRef       `json:"customer"`
+	Template           TemplateRef       `json:"template"`
+	BankAccountID      *uuid.UUID        `json:"bank_account_id"`
+	EstimateID         *uuid.UUID        `json:"estimate_id,omitempty"`
+	EstimateNumber     *string           `json:"estimate_number,omitempty"`
+	PreviousRevisionID *uuid.UUID        `json:"previous_revision_id,omitempty"`
+	Items              []ItemView        `json:"items"`
+	Milestones         []MilestoneView   `json:"milestones,omitempty"`
+	Totals             TotalsView        `json:"totals"`
+	Invoices           []DocSummary      `json:"invoices,omitempty"`
+	Fields             map[string]string `json:"fields"`
+	Sections           []models.Section  `json:"sections"`
+	Warnings           []string          `json:"warnings,omitempty"`
+	FinalisedAt        *time.Time        `json:"finalised_at,omitempty"`
+	CreatedAt          time.Time         `json:"created_at"`
+	UpdatedAt          time.Time         `json:"updated_at"`
 }
 
 type DocSummary struct {
@@ -258,6 +280,12 @@ func saveHeader(tx *gorm.DB, rec *docRecord, create bool) error {
 
 func replaceChildren(tx *gorm.DB, rec *docRecord, items bool, milestones bool) error {
 	if items {
+		// Lines built internally (conversions, revisions) default to one-time billing.
+		for i := range rec.Items {
+			if rec.Items[i].Recurrence == "" {
+				rec.Items[i].Recurrence = "none"
+			}
+		}
 		if rec.Kind == KindEstimate {
 			if err := tx.Where("estimate_id = ?", rec.H.ID).Delete(&models.EstimateItem{}).Error; err != nil {
 				return err
@@ -364,6 +392,10 @@ func resolveItems(kind string, in []ItemInput, rates map[uuid.UUID]models.TaxRat
 			id := def.ID
 			taxID = &id
 		}
+		recurrence, err := normaliseRecurrence(it.Recurrence)
+		if err != nil {
+			return nil, invalid("item %d: %s", n, err)
+		}
 		out = append(out, item{
 			LineItem: models.LineItem{
 				Description:   desc,
@@ -372,6 +404,7 @@ func resolveItems(kind string, in []ItemInput, rates map[uuid.UUID]models.TaxRat
 				DiscountType:  dt,
 				DiscountValue: it.DiscountValue.Round(2),
 				TaxRateID:     taxID,
+				Recurrence:    recurrence,
 			},
 			IsAddon: it.IsAddon,
 		})
@@ -475,6 +508,20 @@ func applyInput(tx *gorm.DB, rec *docRecord, in DocumentInput) (itemsChanged, ms
 	}
 	if in.Terms != nil {
 		rec.H.Terms = trimPtr(in.Terms)
+	}
+	if in.Fields != nil {
+		f, err := cleanFields(*in.Fields)
+		if err != nil {
+			return false, false, err
+		}
+		rec.H.Fields = models.NewJSONB(f)
+	}
+	if in.Sections != nil {
+		secs, err := cleanSections(*in.Sections)
+		if err != nil {
+			return false, false, err
+		}
+		rec.H.Sections = models.NewJSONB(secs)
 	}
 	if in.Notes != nil {
 		rec.H.Notes = trimPtr(in.Notes)
@@ -728,7 +775,8 @@ func linesFor(rec *docRecord, rates map[uuid.UUID]models.TaxRate) []lineIn {
 	lines := make([]lineIn, len(rec.Items))
 	for i, it := range rec.Items {
 		l := lineIn{Quantity: it.Quantity, UnitPrice: it.UnitPrice, DiscountType: it.DiscountType,
-			DiscountValue: it.DiscountValue, IsAddon: it.IsAddon}
+			DiscountValue: it.DiscountValue, IsAddon: it.IsAddon, Recurrence: it.Recurrence,
+			Recurring: rec.Kind == KindEstimate && periodsPerYear(it.Recurrence) > 0}
 		if rec.H.Status != "draft" {
 			if it.TaxRate.Valid {
 				l.HasTax, l.TaxName, l.TaxRate = true, deref(it.TaxName), it.TaxRate.Decimal
@@ -772,6 +820,7 @@ func (s *Service) buildView(tx *gorm.DB, kind string, id uuid.UUID) (*DocumentVi
 		Kind: kind, ID: rec.H.ID, Number: rec.H.Number, Revision: rec.H.Revision, Status: rec.H.Status,
 		Title: rec.H.Title, Currency: rec.H.Currency, IssueDate: rec.H.IssueDate, ValidUntil: rec.ValidUntil,
 		DueDate: rec.DueDate, Terms: rec.H.Terms, Notes: rec.H.Notes,
+		Fields: nonNilMap(rec.H.Fields.V), Sections: nonNilSections(rec.H.Sections.V),
 		Customer:      CustomerRef{ID: c.ID, Name: c.Name, Company: c.Company},
 		Template:      TemplateRef{ID: tmpl.ID, Name: tmpl.Name, Version: tv.Version},
 		BankAccountID: rec.H.BankAccountID, EstimateID: rec.EstimateID, PreviousRevisionID: rec.H.PreviousRevisionID,
@@ -781,6 +830,7 @@ func (s *Service) buildView(tx *gorm.DB, kind string, id uuid.UUID) (*DocumentVi
 	if rec.H.Status != "draft" {
 		totals.Subtotal, totals.Discount = rec.H.Subtotal.Decimal, rec.H.DiscountTotal.Decimal
 		totals.Tax, totals.Total = rec.H.TaxTotal.Decimal, rec.H.Total.Decimal
+		totals.FirstYear = firstYear(totals)
 	}
 	for i, it := range rec.Items {
 		iv := ItemView{
@@ -788,6 +838,7 @@ func (s *Service) buildView(tx *gorm.DB, kind string, id uuid.UUID) (*DocumentVi
 			DiscountType: it.DiscountType, DiscountValue: it.DiscountValue.String(), TaxRateID: it.TaxRateID,
 			IsAddon: it.IsAddon, Gross: money(outs[i].Gross), DiscountAmount: money(outs[i].Discount),
 			Net: money(outs[i].Net), Tax: money(outs[i].Tax),
+			Recurrence: it.Recurrence, PeriodLabel: periodLabel(it.Recurrence),
 		}
 		if lines[i].HasTax {
 			iv.TaxName, iv.TaxRate = lines[i].TaxName, lines[i].TaxRate.String()
@@ -801,6 +852,13 @@ func (s *Service) buildView(tx *gorm.DB, kind string, id uuid.UUID) (*DocumentVi
 	}
 	if !totals.AddonsTotal.IsZero() {
 		v.Totals.AddonsTotal = money(totals.AddonsTotal)
+	}
+	for _, g := range totals.Recurring {
+		v.Totals.Recurring = append(v.Totals.Recurring, RecurringView{Recurrence: g.Recurrence,
+			Label: periodLabel(g.Recurrence), Net: money(g.Net), Tax: money(g.Tax), Total: money(g.Total)})
+	}
+	if len(totals.Recurring) > 0 {
+		v.Totals.FirstYearTotal = money(totals.FirstYear)
 	}
 
 	if kind == KindEstimate {
@@ -860,4 +918,96 @@ func lookupNumber(tx *gorm.DB, table string, id uuid.UUID) *string {
 		return nums[0]
 	}
 	return nil
+}
+
+// ---------- recurrence, template fields and sections ----------
+
+func normaliseRecurrence(r string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(r)) {
+	case "", "none", "one_time", "one-time", "once":
+		return "none", nil
+	case "monthly", "month":
+		return "monthly", nil
+	case "quarterly", "quarter":
+		return "quarterly", nil
+	case "yearly", "annual", "annually", "year":
+		return "yearly", nil
+	}
+	return "", fmt.Errorf("recurrence must be none, monthly, quarterly or yearly (got %q)", r)
+}
+
+// firstYear recomputes Total + 12 months of recurring services (used when the
+// header totals come from frozen snapshots).
+func firstYear(t docTotals) decimal.Decimal {
+	fy := t.Total
+	for _, g := range t.Recurring {
+		fy = fy.Add(g.Total.Mul(decimal.NewFromInt(periodsPerYear(g.Recurrence))))
+	}
+	return fy
+}
+
+var fieldKeyRe = regexp.MustCompile(`^[a-z][a-z0-9_]{0,39}$`)
+
+// cleanFields validates template fields: snake_case keys, short text values.
+// An empty value removes the key.
+func cleanFields(in map[string]string) (map[string]string, error) {
+	if len(in) > 50 {
+		return nil, invalid("at most 50 fields")
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		k = strings.TrimSpace(k)
+		if !fieldKeyRe.MatchString(k) {
+			return nil, invalid("field name %q must be snake_case (a-z, 0-9, _), max 40 characters", k)
+		}
+		v = strings.TrimSpace(v)
+		if len(v) > 2000 {
+			return nil, invalid("field %q is longer than 2000 characters", k)
+		}
+		if v != "" {
+			out[k] = v
+		}
+	}
+	return out, nil
+}
+
+var sectionPositions = map[string]bool{"before_items": true, "after_items": true, "end": true}
+
+func cleanSections(in []models.Section) ([]models.Section, error) {
+	if len(in) > 20 {
+		return nil, invalid("at most 20 sections")
+	}
+	out := make([]models.Section, 0, len(in))
+	for i, s := range in {
+		s.Title = strings.TrimSpace(s.Title)
+		s.Body = strings.TrimSpace(s.Body)
+		if s.Title == "" {
+			return nil, invalid("section %d: title is required", i+1)
+		}
+		if len(s.Body) > 20000 {
+			return nil, invalid("section %d: body is too long", i+1)
+		}
+		if s.Position == "" {
+			s.Position = "end"
+		}
+		if !sectionPositions[s.Position] {
+			return nil, invalid("section %d: position must be before_items, after_items or end", i+1)
+		}
+		out = append(out, s)
+	}
+	return out, nil
+}
+
+func nonNilMap(m map[string]string) map[string]string {
+	if m == nil {
+		return map[string]string{}
+	}
+	return m
+}
+
+func nonNilSections(s []models.Section) []models.Section {
+	if s == nil {
+		return []models.Section{}
+	}
+	return s
 }

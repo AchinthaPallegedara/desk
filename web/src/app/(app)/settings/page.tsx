@@ -78,6 +78,7 @@ function BusinessTab({ settings, onSaved, reload }: { settings: Settings; onSave
     address: t.address ?? "",
     phone: t.phone ?? "",
     email: t.email ?? "",
+    website: t.website ?? "",
     currency: t.currency,
     default_terms: t.default_terms ?? "",
     default_validity_days: String(t.default_validity_days),
@@ -151,6 +152,9 @@ function BusinessTab({ settings, onSaved, reload }: { settings: Settings; onSave
           </Field>
           <Field label="Email">
             <Input type="email" value={f.email} onChange={set("email")} />
+          </Field>
+          <Field label="Website" className="sm:col-span-2">
+            <Input value={f.website} onChange={set("website")} placeholder="www.example.com" />
           </Field>
           <Field label="Address" className="sm:col-span-2">
             <Textarea rows={2} value={f.address} onChange={set("address")} />

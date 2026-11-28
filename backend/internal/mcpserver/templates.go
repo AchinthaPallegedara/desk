@@ -127,8 +127,8 @@ func (s *Server) registerTemplateTools(srv *mcp.Server) {
 		})
 
 	mcp.AddTool(srv, &mcp.Tool{Name: "preview_template", Annotations: readOnly("Preview template"),
-		Description: "Preview link for a template rendered with sample data."},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in idInput) (*mcp.CallToolResult, any, error) {
+		Description: "Preview link for a template: with sample data, or with a real estimate/invoice (estimate_id / invoice_id) to try a design on real content without changing the document."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in previewTemplateInput) (*mcp.CallToolResult, any, error) {
 			a, err := s.actor(ctx)
 			if err != nil {
 				return nil, nil, err
@@ -136,6 +136,21 @@ func (s *Server) registerTemplateTools(srv *mcp.Server) {
 			id, err := parseID(in.ID, "id")
 			if err != nil {
 				return nil, nil, err
+			}
+			if in.EstimateID != "" || in.InvoiceID != "" {
+				kind, raw := domain.KindEstimate, in.EstimateID
+				if in.InvoiceID != "" {
+					kind, raw = domain.KindInvoice, in.InvoiceID
+				}
+				docID, err := parseID(raw, kind+"_id")
+				if err != nil {
+					return nil, nil, err
+				}
+				l, err := s.svc.TemplatePreviewForDocument(ctx, a, id, kind, docID)
+				if err != nil {
+					return nil, nil, s.toolErr(err)
+				}
+				return nil, l, nil
 			}
 			l, err := s.svc.TemplatePreviewLinks(ctx, a, id, nil)
 			if err != nil {

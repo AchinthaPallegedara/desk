@@ -43,7 +43,9 @@ Rules:
 - Never finalise, and never claim a document was sent: Claviq Desk does not send anything; the owner sends PDFs manually.
 - Final documents are locked. To change one, use revise_document to create a new draft revision.
 - Amounts are in the document currency (LKR by default). Unit prices exclude tax; tax comes from the tenant's tax rates (get_business_settings).
-- Milestone percentages must total 100 before an estimate can be finalised.
+- Milestone percentages must total 100 before an estimate can be finalised. Milestones split the project total only.
+- Recurring services (hosting, maintenance, retainers): set recurrence monthly/quarterly/yearly on the item. On estimates they are shown with their period and are not in the project total (a "project + first year" figure is provided); on invoices the period is billed.
+- Template changes: any design or wording change is a template edit (update_template). New information goes in fields — business-wide via update_business_settings.template_fields, per document via the estimate/invoice fields — and extra per-document content goes in sections with a position. See get_template_guide.
 - Before designing a template, call get_template_guide and list_fonts.`
 
 type Server struct {

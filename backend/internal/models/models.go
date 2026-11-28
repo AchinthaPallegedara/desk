@@ -10,21 +10,23 @@ import (
 // ---------- tenant & configuration ----------
 
 type Tenant struct {
-	ID                  uuid.UUID `gorm:"type:uuid;primaryKey" json:"id"`
-	Name                string    `json:"name"`
-	LegalName           *string   `json:"legal_name"`
-	RegNo               *string   `json:"reg_no"`
-	TaxRegNo            *string   `json:"tax_reg_no"`
-	Address             *string   `json:"address"`
-	Phone               *string   `json:"phone"`
-	Email               *string   `json:"email"`
-	LogoPath            *string   `json:"-"`
-	Currency            string    `json:"currency"`
-	DefaultTerms        *string   `json:"default_terms"`
-	DefaultValidityDays int       `json:"default_validity_days"`
-	DefaultPaymentDays  int       `json:"default_payment_days"`
-	CreatedAt           time.Time `json:"created_at"`
-	UpdatedAt           time.Time `json:"updated_at"`
+	ID                  uuid.UUID                `gorm:"type:uuid;primaryKey" json:"id"`
+	Name                string                   `json:"name"`
+	LegalName           *string                  `json:"legal_name"`
+	RegNo               *string                  `json:"reg_no"`
+	TaxRegNo            *string                  `json:"tax_reg_no"`
+	Address             *string                  `json:"address"`
+	Phone               *string                  `json:"phone"`
+	Email               *string                  `json:"email"`
+	LogoPath            *string                  `json:"-"`
+	Website             *string                  `json:"website"`
+	TemplateFields      JSONB[map[string]string] `gorm:"type:jsonb" json:"template_fields"`
+	Currency            string                   `json:"currency"`
+	DefaultTerms        *string                  `json:"default_terms"`
+	DefaultValidityDays int                      `json:"default_validity_days"`
+	DefaultPaymentDays  int                      `json:"default_payment_days"`
+	CreatedAt           time.Time                `json:"created_at"`
+	UpdatedAt           time.Time                `json:"updated_at"`
 }
 
 type User struct {
@@ -77,8 +79,8 @@ type NumberSequence struct {
 // ---------- oauth ----------
 
 type OAuthClient struct {
-	ID                      uuid.UUID       `gorm:"type:uuid;primaryKey"`
-	ClientID                string          `gorm:"column:client_id"`
+	ID                      uuid.UUID `gorm:"type:uuid;primaryKey"`
+	ClientID                string    `gorm:"column:client_id"`
 	ClientSecretHash        *string
 	Name                    string
 	RedirectURIs            JSONB[[]string] `gorm:"column:redirect_uris;type:jsonb"`
@@ -94,7 +96,7 @@ type OAuthClient struct {
 func (OAuthClient) TableName() string { return "oauth_clients" }
 
 type OAuthToken struct {
-	ID              uuid.UUID       `gorm:"type:uuid;primaryKey"`
+	ID              uuid.UUID `gorm:"type:uuid;primaryKey"`
 	Kind            string
 	SignatureHash   string
 	RequestID       string
@@ -203,8 +205,20 @@ type IssuerSnapshot struct {
 	Address   *string       `json:"address,omitempty"`
 	Phone     *string       `json:"phone,omitempty"`
 	Email     *string       `json:"email,omitempty"`
+	Website   *string       `json:"website,omitempty"`
 	LogoPath  *string       `json:"logo_path,omitempty"`
 	Bank      *BankSnapshot `json:"bank,omitempty"`
+	// Business-level template fields, frozen with the document.
+	TemplateFields map[string]string `json:"template_fields,omitempty"`
+}
+
+// Section is an extra titled block a template places in its layout.
+// Position: "before_items" | "after_items" | "end". Body uses the markdown-lite
+// syntax templates understand (## subheading, - bullet, **bold**).
+type Section struct {
+	Title    string `json:"title"`
+	Body     string `json:"body"`
+	Position string `json:"position"`
 }
 
 // DocumentHeader holds the columns shared by estimates and invoices.
@@ -224,6 +238,8 @@ type DocumentHeader struct {
 	IssueDate          *Date                    `gorm:"type:date" json:"issue_date"`
 	Terms              *string                  `json:"terms"`
 	Notes              *string                  `json:"notes"`
+	Fields             JSONB[map[string]string] `gorm:"type:jsonb" json:"fields"`
+	Sections           JSONB[[]Section]         `gorm:"type:jsonb" json:"sections"`
 	Subtotal           decimal.NullDecimal      `gorm:"type:numeric" json:"-"`
 	DiscountTotal      decimal.NullDecimal      `gorm:"type:numeric" json:"-"`
 	TaxTotal           decimal.NullDecimal      `gorm:"type:numeric" json:"-"`
@@ -249,6 +265,7 @@ type LineItem struct {
 	DiscountType  string              `json:"discount_type"`
 	DiscountValue decimal.Decimal     `gorm:"type:numeric" json:"discount_value"`
 	TaxRateID     *uuid.UUID          `gorm:"type:uuid" json:"tax_rate_id"`
+	Recurrence    string              `json:"recurrence"` // none | monthly | quarterly | yearly
 	TaxName       *string             `json:"tax_name"`
 	TaxRate       decimal.NullDecimal `gorm:"type:numeric" json:"-"`
 	LineTotal     decimal.NullDecimal `gorm:"type:numeric" json:"-"`
@@ -268,15 +285,15 @@ type EstimateItem struct {
 }
 
 type Milestone struct {
-	ID          uuid.UUID       `gorm:"type:uuid;primaryKey" json:"id"`
-	TenantID    uuid.UUID       `gorm:"type:uuid" json:"-"`
-	EstimateID  uuid.UUID       `gorm:"type:uuid" json:"-"`
-	SortOrder   int             `json:"sort_order"`
-	Name        string          `json:"name"`
-	Note        *string         `json:"note"`
-	Percent     decimal.Decimal `gorm:"type:numeric" json:"percent"`
-	DueDate     *Date           `gorm:"type:date" json:"due_date"`
-	InvoiceID   *uuid.UUID      `gorm:"type:uuid" json:"invoice_id"`
+	ID         uuid.UUID       `gorm:"type:uuid;primaryKey" json:"id"`
+	TenantID   uuid.UUID       `gorm:"type:uuid" json:"-"`
+	EstimateID uuid.UUID       `gorm:"type:uuid" json:"-"`
+	SortOrder  int             `json:"sort_order"`
+	Name       string          `json:"name"`
+	Note       *string         `json:"note"`
+	Percent    decimal.Decimal `gorm:"type:numeric" json:"percent"`
+	DueDate    *Date           `gorm:"type:date" json:"due_date"`
+	InvoiceID  *uuid.UUID      `gorm:"type:uuid" json:"invoice_id"`
 }
 
 type Invoice struct {
@@ -294,15 +311,15 @@ type InvoiceItem struct {
 // ---------- audit ----------
 
 type AuditLog struct {
-	ID            int64                `gorm:"primaryKey;->" json:"id"`
-	TenantID      uuid.UUID            `gorm:"type:uuid" json:"-"`
-	UserID        *uuid.UUID           `gorm:"type:uuid" json:"user_id"`
-	Via           string               `json:"via"`
-	OAuthClientID *uuid.UUID           `gorm:"type:uuid;column:oauth_client_id" json:"oauth_client_id"`
-	RequestID     *string              `json:"request_id"`
-	Action        string               `json:"action"`
-	Entity        string               `json:"entity"`
-	EntityID      *string              `json:"entity_id"`
-	Changes       *JSONB[any]          `gorm:"type:jsonb" json:"changes"`
-	CreatedAt     time.Time            `gorm:"->;<-:false" json:"created_at"`
+	ID            int64       `gorm:"primaryKey;->" json:"id"`
+	TenantID      uuid.UUID   `gorm:"type:uuid" json:"-"`
+	UserID        *uuid.UUID  `gorm:"type:uuid" json:"user_id"`
+	Via           string      `json:"via"`
+	OAuthClientID *uuid.UUID  `gorm:"type:uuid;column:oauth_client_id" json:"oauth_client_id"`
+	RequestID     *string     `json:"request_id"`
+	Action        string      `json:"action"`
+	Entity        string      `json:"entity"`
+	EntityID      *string     `json:"entity_id"`
+	Changes       *JSONB[any] `gorm:"type:jsonb" json:"changes"`
+	CreatedAt     time.Time   `gorm:"->;<-:false" json:"created_at"`
 }
