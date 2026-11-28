@@ -54,7 +54,23 @@ func run(args []string) error {
 		if dsn == "" {
 			return errors.New("MIGRATE_DATABASE_URL is required")
 		}
-		return database.Migrate(dsn, cmd)
+		if err := database.Migrate(dsn, cmd); err != nil {
+			return err
+		}
+		if cmd != "up" {
+			return nil
+		}
+		// Built-in templates nobody customised follow the current built-in design.
+		db, err := database.Open(dsn, false)
+		if err != nil {
+			return err
+		}
+		n, err := domain.UpgradeBuiltinTemplates(context.Background(), db)
+		if err != nil {
+			return fmt.Errorf("upgrade built-in templates: %w", err)
+		}
+		fmt.Printf("built-in templates upgraded: %d\n", n)
+		return nil
 	case "create-tenant":
 		return createTenant(args[1:])
 	case "set-password":

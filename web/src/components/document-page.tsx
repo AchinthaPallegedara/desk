@@ -987,6 +987,10 @@ function ConvertDialog({
   const [mode, setMode] = useState<"full" | "milestones">(unbilled.length > 0 ? "milestones" : "full");
   const [milestones, setMilestones] = useState<string[]>(unbilled.slice(0, 1).map((m) => m.id));
   const [addons, setAddons] = useState<string[]>([]);
+  // Recurring services on the estimate: bill their first period with the project by default.
+  const recurringItems = doc.items.filter((i) => !i.is_addon && i.recurrence !== "none");
+  const [billRecurring, setBillRecurring] = useState(true);
+  const fullAmount = billRecurring && doc.totals.first_year_total ? doc.totals.first_year_total : doc.totals.total;
   const [busy, setBusy] = useState(false);
   const addonItems = doc.items.filter((i) => i.is_addon);
 
@@ -996,7 +1000,10 @@ function ConvertDialog({
   async function submit() {
     setBusy(true);
     try {
-      const body = mode === "full" ? { mode, addon_item_ids: addons } : { mode, milestone_ids: milestones };
+      const body =
+        mode === "full"
+          ? { mode, addon_item_ids: addons, skip_recurring: !billRecurring }
+          : { mode, milestone_ids: milestones };
       const invs = await api<DocumentView[]>(`/api/estimates/${doc.id}/convert`, { method: "POST", body });
       toast.success(invs.length === 1 ? "Draft invoice created" : `${invs.length} draft invoices created`);
       onOpenChange(false);
@@ -1021,12 +1028,18 @@ function ConvertDialog({
           options={[
             {
               value: "full",
-              label: `One invoice for the whole estimate (${money(doc.totals.total, doc.currency)})`,
+              label: `One invoice for the whole estimate (${money(fullAmount, doc.currency)})`,
               disabled: hasInvoices,
               children:
-                mode === "full" && addonItems.length > 0 ? (
+                mode === "full" && (addonItems.length > 0 || recurringItems.length > 0) ? (
                   <div className="ml-6 flex flex-col gap-2">
-                    <span className="text-xs text-muted-foreground">Include accepted add-ons:</span>
+                    {recurringItems.length > 0 && (
+                      <CheckboxField checked={billRecurring} onCheckedChange={setBillRecurring}>
+                        Bill the first period of recurring services (
+                        {recurringItems.map((r) => `${r.description} ${money(r.net)} ${r.period_label ?? ""}`).join(", ")})
+                      </CheckboxField>
+                    )}
+                    {addonItems.length > 0 && <span className="text-xs text-muted-foreground">Include accepted add-ons:</span>}
                     {addonItems.map((a) => (
                       <CheckboxField key={a.id} checked={addons.includes(a.id)} onCheckedChange={() => toggle(addons, setAddons, a.id)}>
                         {a.description} ({money(a.net)})

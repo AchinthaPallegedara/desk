@@ -306,9 +306,26 @@ func TestTemplateValidation(t *testing.T) {
 	if err != nil || v2.CurrentVersion != 2 {
 		t.Fatalf("update: %v %+v", err, v2)
 	}
+	// A draft created on an older version reports the current one (regression: "not found").
+	cname := "Version check"
+	cc, _ := e.svc.CreateCustomer(ctx, a, domain.CustomerInput{Name: &cname})
+	tid := v.ID
+	itm := []domain.ItemInput{{Description: "x", Quantity: d("1"), UnitPrice: d("1")}}
+	draft, err := e.svc.CreateDocument(ctx, a, domain.KindInvoice, domain.DocumentInput{CustomerID: &cc.ID, TemplateID: &tid, Items: &itm})
+	if err != nil {
+		t.Fatal(err)
+	}
+	src2 := v.Source + "\n// edit 2"
+	if _, err := e.svc.UpdateTemplate(ctx, a, v.ID, domain.TemplateInput{Source: &src2}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := e.svc.GetDocument(ctx, a, domain.KindInvoice, draft.ID)
+	if err != nil || got.Template.Version != 3 {
+		t.Fatalf("draft on older template version: %v %+v", err, got)
+	}
 	vers, _ := e.svc.ListTemplateVersions(ctx, a, v.ID)
 	v3, err := e.svc.RestoreTemplateVersion(ctx, a, v.ID, vers[len(vers)-1].ID)
-	if err != nil || v3.CurrentVersion != 3 {
+	if err != nil || v3.CurrentVersion != 4 {
 		t.Fatalf("restore: %v", err)
 	}
 }

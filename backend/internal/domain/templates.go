@@ -396,7 +396,7 @@ func (s *Service) TemplatePreviewForDocument(ctx context.Context, a Actor, templ
 	if err != nil {
 		return nil, err
 	}
-	tok, err := signing.Sign(s.links, linkClaims{K: "x", I: vid, T: a.TenantID, DK: kind, D: docID}, linkTTL)
+	tok, err := signing.Sign(s.links, linkClaims{K: "x", I: vid, T: a.TenantID, DK: kind, D: &docID}, linkTTL)
 	if err != nil {
 		return nil, err
 	}

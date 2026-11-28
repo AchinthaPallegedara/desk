@@ -805,12 +805,21 @@ func (s *Service) buildView(tx *gorm.DB, kind string, id uuid.UUID) (*DocumentVi
 		return nil, err
 	}
 	var tv models.TemplateVersion
-	if err := tx.Select("id, template_id, version").First(&tv, "id = ?", rec.H.TemplateVersionID).Error; err != nil {
+	if err := tx.Select("id, template_id, version, typst_source").First(&tv, "id = ?", rec.H.TemplateVersionID).Error; err != nil {
 		return nil, err
 	}
 	var tmpl models.Template
 	if err := tx.First(&tmpl, "id = ?", tv.TemplateID).Error; err != nil {
 		return nil, err
+	}
+	// Drafts render with the template's current version (see buildJob), so report that one.
+	if rec.H.Status == "draft" && tmpl.CurrentVersionID != nil && *tmpl.CurrentVersionID != tv.ID {
+		// A fresh struct: First() on one that already has an ID would AND both IDs.
+		var cur models.TemplateVersion
+		if err := tx.Select("id, template_id, version, typst_source").First(&cur, "id = ?", *tmpl.CurrentVersionID).Error; err != nil {
+			return nil, err
+		}
+		tv = cur
 	}
 
 	lines := linesFor(rec, rates)
@@ -891,6 +900,13 @@ func (s *Service) buildView(tx *gorm.DB, kind string, id uuid.UUID) (*DocumentVi
 	if rec.EstimateID != nil {
 		v.EstimateNumber = lookupNumber(tx, "estimates", *rec.EstimateID)
 	}
+	// Content the template does not print would silently disappear from the PDF.
+	if totals.Recurring != nil && !strings.Contains(tv.TypstSource, "recurring") {
+		v.Warnings = append(v.Warnings, fmt.Sprintf("template %q does not show recurring services; they will be missing from the PDF — update the template", tmpl.Name))
+	}
+	if len(rec.H.Sections.V) > 0 && !strings.Contains(tv.TypstSource, "sections") {
+		v.Warnings = append(v.Warnings, fmt.Sprintf("template %q does not show sections; they will be missing from the PDF — update the template", tmpl.Name))
+	}
 	if rec.H.Status == "draft" {
 		nonAddon := 0
 		for _, it := range rec.Items {
@@ -903,9 +919,6 @@ func (s *Service) buildView(tx *gorm.DB, kind string, id uuid.UUID) (*DocumentVi
 		}
 		if c.ArchivedAt != nil {
 			v.Warnings = append(v.Warnings, "customer is archived")
-		}
-		if tmpl.CurrentVersionID != nil && *tmpl.CurrentVersionID != rec.H.TemplateVersionID {
-			v.Warnings = append(v.Warnings, "template has a newer version; it will be used when previewing or finalising")
 		}
 	}
 	return v, nil

@@ -309,8 +309,8 @@ type linkClaims struct {
 	I uuid.UUID `json:"i"`
 	T uuid.UUID `json:"t"`
 	// For K == "x": the document rendered with template version I.
-	DK string    `json:"dk,omitempty"` // "estimate" | "invoice"
-	D  uuid.UUID `json:"d,omitempty"`
+	DK string     `json:"dk,omitempty"` // "estimate" | "invoice"
+	D  *uuid.UUID `json:"d,omitempty"`
 }
 
 const linkTTL = 7 * 24 * time.Hour
@@ -423,7 +423,10 @@ func (s *Service) resolvePreview(ctx context.Context, token string, wantPDF bool
 			if err := tx.First(&tv, "id = ?", c.I).Error; err != nil {
 				return err
 			}
-			rec, err := loadDoc(tx, c.DK, c.D, false)
+			if c.D == nil {
+				return ErrNotFound
+			}
+			rec, err := loadDoc(tx, c.DK, *c.D, false)
 			if err != nil {
 				return err
 			}

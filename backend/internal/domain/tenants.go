@@ -72,3 +72,52 @@ func BootstrapTenant(ctx context.Context, ownerDB *gorm.DB, in NewTenant) (*mode
 }
 
 func ptr[T any](v T) *T { return &v }
+
+// UpgradeBuiltinTemplates moves every template that is still on an unmodified,
+// older built-in source to the current built-in source, as a new version (the
+// old one stays restorable). Customised templates are never touched. Needs the
+// schema-owner connection: it spans all tenants. Returns how many were upgraded.
+func UpgradeBuiltinTemplates(ctx context.Context, ownerDB *gorm.DB) (int, error) {
+	upgraded := 0
+	for _, docType := range []string{KindEstimate, KindInvoice} {
+		src := assets.DefaultTemplate(docType)
+		old := assets.PreviousDefaults[docType]
+		if len(old) == 0 {
+			continue
+		}
+		type row struct {
+			ID       uuid.UUID
+			TenantID uuid.UUID
+			Version  int
+		}
+		var rows []row
+		err := ownerDB.WithContext(ctx).Raw(`
+			SELECT t.id, t.tenant_id, (SELECT max(version) FROM template_versions x WHERE x.template_id = t.id) AS version
+			FROM templates t JOIN template_versions v ON v.id = t.current_version_id
+			WHERE t.doc_type = ? AND encode(sha256(convert_to(v.typst_source, 'UTF8')), 'hex') IN ?`,
+			docType, old).Scan(&rows).Error
+		if err != nil {
+			return upgraded, err
+		}
+		for _, r := range rows {
+			err := ownerDB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+				tv := models.TemplateVersion{TenantID: r.TenantID, TemplateID: r.ID, DocType: docType,
+					Version: r.Version + 1, TypstSource: src, CreatedVia: "system"}
+				if err := tx.Create(&tv).Error; err != nil {
+					return err
+				}
+				if err := tx.Model(&models.Template{}).Where("id = ?", r.ID).Update("current_version_id", tv.ID).Error; err != nil {
+					return err
+				}
+				return tx.Create(&models.AuditLog{TenantID: r.TenantID, Via: "system", Action: "upgrade_builtin",
+					Entity: "template", EntityID: ptr(r.ID.String()),
+					Changes: ptr(models.NewJSONB[any](map[string]any{"version": tv.Version}))}).Error
+			})
+			if err != nil {
+				return upgraded, err
+			}
+			upgraded++
+		}
+	}
+	return upgraded, nil
+}
